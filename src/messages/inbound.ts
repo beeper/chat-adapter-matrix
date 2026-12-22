@@ -244,6 +244,83 @@ function renderHTMLLinkToMarkdown(
   return `[${escapeMarkdownLinkText(text || href)}](${href})`;
 }
 
+const MXC_SERVER_NAME_REGEX =
+  /^(?:(?:\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})|(?:\[[\dA-Fa-f:.]{2,45}\])|(?:[A-Za-z\d\-.]{1,255}))(?::\d{1,5})?$/u;
+const MXC_MEDIA_ID_REGEX = /^[\w-]+$/u;
+
+export type ParsedMxcURI = {
+  mediaId: string;
+  serverName: string;
+};
+
+export type MatrixMediaDownloadPrefix =
+  | "/_matrix/client/v1/media/download/"
+  | "/_matrix/media/v3/download/";
+
+export function parseMxcURI(uri: string): ParsedMxcURI | null {
+  if (!uri.startsWith("mxc://")) {
+    return null;
+  }
+
+  const parts = uri.slice(6).split("/");
+  if (parts.length !== 2) {
+    return null;
+  }
+
+  const [serverName, mediaId] = parts;
+  if (
+    !serverName ||
+    !mediaId ||
+    serverName === "." ||
+    serverName === ".." ||
+    serverName.startsWith(".:") ||
+    serverName.startsWith("..:")
+  ) {
+    return null;
+  }
+
+  if (!MXC_SERVER_NAME_REGEX.test(serverName) || !MXC_MEDIA_ID_REGEX.test(mediaId)) {
+    return null;
+  }
+
+  return { serverName, mediaId };
+}
+
+export function validateHomeserverMediaDownloadURL(
+  candidateURL: string,
+  baseURL: string,
+  parsed: ParsedMxcURI,
+  prefix: MatrixMediaDownloadPrefix
+): string | undefined {
+  let base: URL;
+  let resolved: URL;
+  try {
+    base = new URL(baseURL);
+    resolved = new URL(candidateURL);
+  } catch {
+    return undefined;
+  }
+
+  if (base.protocol !== "https:" && base.protocol !== "http:") {
+    return undefined;
+  }
+
+  if (resolved.origin !== base.origin) {
+    return undefined;
+  }
+
+  if (resolved.username !== "" || resolved.password !== "") {
+    return undefined;
+  }
+
+  const expectedPathname = `${prefix}${parsed.serverName}/${parsed.mediaId}`;
+  if (resolved.pathname !== expectedPathname) {
+    return undefined;
+  }
+
+  return resolved.href;
+}
+
 function parseMatrixToUserID(href: string): string | null {
   let url: URL;
   try {

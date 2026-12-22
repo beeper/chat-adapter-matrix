@@ -73,6 +73,8 @@ import {
 import {
   isMentioned,
   parseMatrixContent,
+  parseMxcURI,
+  validateHomeserverMediaDownloadURL,
   type MatrixMessageContent,
   type ParsedMatrixContent,
 } from "./messages/inbound";
@@ -2130,7 +2132,7 @@ export class MatrixAdapter implements Adapter<MatrixThreadID, MatrixEvent> {
 
   private extractAttachments(content: MatrixMessageContent) {
     const url = typeof content.url === "string" ? content.url : undefined;
-    if (!url) {
+    if (!url || !parseMxcURI(url)) {
       return [];
     }
 
@@ -2214,16 +2216,16 @@ export class MatrixAdapter implements Adapter<MatrixThreadID, MatrixEvent> {
 
     return async () => {
       const client = this.requireClient();
-      const downloadURL = this.resolveAttachmentDownloadURL(url, client);
-      if (!downloadURL) {
+      const download = this.resolveAttachmentDownloadURL(url, client);
+      if (!download) {
         throw new Error(`Unable to resolve Matrix attachment download URL for ${url}`);
       }
 
       const accessToken =
-        typeof client.getAccessToken === "function"
+        download.authenticated && typeof client.getAccessToken === "function"
           ? normalizeOptionalString(client.getAccessToken() ?? undefined)
           : undefined;
-      const response = await fetch(downloadURL, {
+      const response = await fetch(download.url, {
         headers: accessToken
           ? {
               Authorization: `Bearer ${accessToken}`,
@@ -2244,32 +2246,57 @@ export class MatrixAdapter implements Adapter<MatrixThreadID, MatrixEvent> {
   private resolveAttachmentDownloadURL(
     url: string,
     client: MatrixClient
-  ): string | undefined {
-    if (typeof client.mxcUrlToHttp === "function") {
-      const authenticatedURL = normalizeOptionalString(
-        client.mxcUrlToHttp(
-          url,
-          undefined,
-          undefined,
-          undefined,
-          true,
-          true,
-          true
-        ) ?? undefined
-      );
-      if (authenticatedURL) {
-        return authenticatedURL;
-      }
-
-      const unauthenticatedURL = normalizeOptionalString(
-        client.mxcUrlToHttp(url, undefined, undefined, undefined, true) ?? undefined
-      );
-      if (unauthenticatedURL) {
-        return unauthenticatedURL;
-      }
+  ): { authenticated: boolean; url: string } | undefined {
+    const parsed = parseMxcURI(url);
+    if (!parsed || typeof client.mxcUrlToHttp !== "function") {
+      return undefined;
     }
 
-    return url.startsWith("mxc://") ? undefined : url;
+    const authenticatedCandidate = normalizeOptionalString(
+      client.mxcUrlToHttp(
+        url,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        true,
+        true
+      ) ?? undefined
+    );
+    const authenticatedURL = authenticatedCandidate
+      ? validateHomeserverMediaDownloadURL(
+          authenticatedCandidate,
+          this.baseURL,
+          parsed,
+          "/_matrix/client/v1/media/download/"
+        )
+      : undefined;
+    if (authenticatedURL) {
+      return {
+        authenticated: true,
+        url: authenticatedURL,
+      };
+    }
+
+    const unauthenticatedCandidate = normalizeOptionalString(
+      client.mxcUrlToHttp(url, undefined, undefined, undefined, false) ?? undefined
+    );
+    const unauthenticatedURL = unauthenticatedCandidate
+      ? validateHomeserverMediaDownloadURL(
+          unauthenticatedCandidate,
+          this.baseURL,
+          parsed,
+          "/_matrix/media/v3/download/"
+        )
+      : undefined;
+    if (unauthenticatedURL) {
+      return {
+        authenticated: false,
+        url: unauthenticatedURL,
+      };
+    }
+
+    return undefined;
   }
 
   private isEdited(event: MatrixEvent): boolean {
