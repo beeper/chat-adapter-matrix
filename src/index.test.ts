@@ -2527,7 +2527,7 @@ describe("MatrixAdapter", () => {
         undefined,
         undefined,
         undefined,
-        true,
+        false,
         true,
         true
       );
